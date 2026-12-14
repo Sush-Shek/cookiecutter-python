@@ -1,0 +1,20 @@
+{
+  "project_name": "My Tool",
+  "project_slug": "{{ cookiecutter.project_name|lower|replace(' ', '-')|replace('_', '-') }}",
+  "package_name": "{{ cookiecutter.project_slug|replace('-', '_') }}",
+  "description": "A command-line tool.",
+  "owner": "platform-team",
+  "data_class": [
+    "internal",
+    "public",
+    "confidential",
+    "restricted"
+  ],
+  "python_version": [
+    "3.12",
+    "3.13"
+  ],
+  "github_owner": "my-org",
+  "_template_version": "0.1.0",
+  "_copy_without_render": []
+}

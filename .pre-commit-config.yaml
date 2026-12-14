@@ -1,0 +1,30 @@
+# Hooks for working on this repository. The templates are Jinja until they are baked, so the
+# hooks that parse a file format skip the template trees; the baked output is checked by the
+# generated project's own pre-commit configuration in the verify-templates pipeline.
+exclude: ^build/
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+        # Raw blocks, Helm and GitHub expressions are not YAML until baked.
+        exclude: ^(service|cli|worker|library)/\{\{cookiecutter\.project_slug\}\}/
+      - id: check-toml
+        exclude: ^(service|cli|worker|library)/\{\{cookiecutter\.project_slug\}\}/
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-added-large-files
+      - id: detect-private-key
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      # Hooks and tests only; the Python files inside the template trees are not valid Python yet.
+      - id: ruff-check
+        args: [--fix]
+        exclude: ^(service|cli|worker|library)/\{\{cookiecutter\.project_slug\}\}/
+      - id: ruff-format
+        exclude: ^(service|cli|worker|library)/\{\{cookiecutter\.project_slug\}\}/

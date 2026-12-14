@@ -1,0 +1,38 @@
+# Test harness for the template repository. This is not a published package: it only pins
+# the tools used to bake the templates and check the result (`uv sync && uv run pytest`).
+[project]
+name = "cookiecutter-python-harness"
+version = "0.1.0"
+description = "Test harness for the cookiecutter-python template repository."
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+  "cookiecutter>=2.6",
+  "pytest>=8.3",
+  "pyyaml>=6.0",
+  "ruff>=0.6",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+# The generated-project sources are Jinja templates, not valid Python until they are baked.
+extend-exclude = ["*/*cookiecutter.project_slug*", "build"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "A", "C4", "SIM", "RET", "PL", "PT", "RUF", "S", "D", "ANN", "ERA", "TRY", "PERF"]
+ignore = ["D203", "D213", "ANN401", "TRY003", "PLR2004"]
+# Hooks run under whichever Python executes Cookiecutter (3.9+), hence timezone.utc instead of UTC.
+per-file-ignores = { "tests/**" = ["S101", "S603", "D", "ANN"], "*/hooks/*" = ["T20", "INP001", "D104", "UP017"] }
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

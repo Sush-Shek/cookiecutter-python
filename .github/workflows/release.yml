@@ -1,0 +1,78 @@
+# Publishing a template version: push a tag vX.Y.Z. The tag must match the templates'
+# _template_version and have a CHANGELOG entry, the full verification must pass again, and
+# only then is the GitHub release created. Consumers pin the tag (cookiecutter --checkout).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check-tag:
+    name: Tag matches the templates
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the tag against cookiecutter.json and CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, sys
+
+          tag = os.environ["TAG"]
+          if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+              sys.exit(f"tag {tag!r} is not a semantic version tag vX.Y.Z")
+          version = tag[1:]
+          problems = []
+          for kind in ("service", "cli", "worker", "library"):
+              found = json.loads(pathlib.Path(kind, "cookiecutter.json").read_text())["_template_version"]
+              if found != version:
+                  problems.append(f"{kind}/cookiecutter.json has _template_version {found}, tag is {version}")
+          if f"## [{version}]" not in pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8"):
+              problems.append(f"CHANGELOG.md has no '## [{version}]' section")
+          if problems:
+              sys.exit("\n".join(problems))
+          print(f"tag {tag} matches all templates")
+          PY
+
+  verify:
+    name: Verify templates
+    needs: check-tag
+    uses: ./.github/workflows/verify-templates.yml
+
+  release:
+    name: Create the GitHub release
+    needs: [check-tag, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Extract the CHANGELOG section for this tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          version = os.environ["TAG"][1:]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          match = re.search(rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.S | re.M)
+          body = match.group(1).strip() if match else "See CHANGELOG.md."
+          pathlib.Path("release-notes.md").write_text(body + "\n", encoding="utf-8")
+          PY
+      - uses: softprops/action-gh-release@v3
+        with:
+          name: ${{ github.ref_name }}
+          body_path: release-notes.md
+          generate_release_notes: true

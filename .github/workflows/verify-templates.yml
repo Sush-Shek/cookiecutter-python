@@ -1,0 +1,220 @@
+# The template repository checks its own state: every template is baked and the generated
+# project has to pass its own gates. Runs on every push and pull request, weekly (to catch
+# upstream drift: new tool releases, action or provider changes) and on demand. The release
+# workflow calls it too, so a tag can only be published from a verified commit.
+name: verify-templates
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1" # Monday 06:00 UTC
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  harness:
+    name: Harness (ruff, pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv sync
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run pytest tests/
+
+  bake-and-gate:
+    name: Bake and gate (${{ matrix.kind }}, python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [service, cli, worker, library]
+        python: ["3.12"]
+    env:
+      PROJECT_DIR: build/sample-${{ matrix.kind }}
+      HAS_CONTAINER: ${{ contains(fromJSON('["service", "worker"]'), matrix.kind) }}
+      HAS_TERRAFORM: ${{ matrix.kind == 'service' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+
+      - name: Bake the template
+        env:
+          KIND: ${{ matrix.kind }}
+          PYTHON_VERSION: ${{ matrix.python }}
+        run: |
+          set -euo pipefail
+          uvx --from "cookiecutter>=2.6" cookiecutter . --directory "$KIND" --no-input \
+            project_name="Sample ${KIND^}" data_class=confidential github_owner=Sush-Shek \
+            python_version="$PYTHON_VERSION" -o build
+          test -d "$PROJECT_DIR"
+          test -f "$PROJECT_DIR/.template-provenance.json"
+          find "$PROJECT_DIR" -type f | sort
+
+      # ---- Python gates of the generated project (the same commands as its ci.yml)
+      - name: uv sync
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: uv sync --all-extras --dev
+      - name: ruff check
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: uv run ruff check .
+      - name: ruff format --check
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: uv run ruff format --check .
+      - name: mypy
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: uv run mypy
+      - name: pytest
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: uv run pytest
+      - name: clean-code gate
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: uv run python scripts/clean_code_check.py
+      - name: bandit
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: uv run bandit -c pyproject.toml -r src
+      - name: pip-audit
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: uv run pip-audit
+
+      # ---- Container, dependency and IaC gates (service and worker)
+      - name: hadolint
+        if: env.HAS_CONTAINER == 'true'
+        uses: hadolint/hadolint-action@v3.5.0
+        with:
+          dockerfile: ${{ env.PROJECT_DIR }}/Dockerfile
+      - name: docker build
+        if: env.HAS_CONTAINER == 'true'
+        env:
+          KIND: ${{ matrix.kind }}
+        run: docker build --tag "sample-${KIND}:ci" "$PROJECT_DIR"
+      - name: container starts and imports the package
+        if: env.HAS_CONTAINER == 'true'
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          set -euo pipefail
+          module="sample_${KIND}.main"
+          if [ "$KIND" = "worker" ]; then module="sample_worker.worker"; fi
+          docker run --rm --read-only --tmpfs /tmp "sample-${KIND}:ci" python -c "import ${module}"
+      # Pinned to a commit: this action publishes no major tag (v0.36.0).
+      - name: Trivy filesystem scan
+        if: env.HAS_CONTAINER == 'true'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          TRIVY_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+        with:
+          scan-type: fs
+          scan-ref: ${{ env.PROJECT_DIR }}
+          scanners: vuln,secret
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          skip-dirs: "**/.venv,**/.terraform"
+          exit-code: "1"
+      - name: Set up Helm
+        if: env.HAS_CONTAINER == 'true'
+        uses: azure/setup-helm@v5
+      - name: helm lint --strict (every values file)
+        if: env.HAS_CONTAINER == 'true'
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(deploy/helm/values-*.yaml)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::no values-<env>.yaml in deploy/helm"
+            exit 1
+          fi
+          for values in "${files[@]}"; do
+            echo "::group::helm lint $values"
+            helm lint --strict deploy/helm -f "$values"
+            echo "::endgroup::"
+          done
+      - name: Checkov (Helm)
+        if: env.HAS_CONTAINER == 'true'
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: ${{ env.PROJECT_DIR }}/deploy/helm
+          framework: helm
+          soft_fail: false
+          quiet: true
+      - name: Set up Terraform
+        if: env.HAS_TERRAFORM == 'true'
+        uses: hashicorp/setup-terraform@v4
+        with:
+          # The wrapper rewrites stdout and exit codes and breaks plain shell usage.
+          terraform_wrapper: false
+      - name: terraform fmt -check
+        if: env.HAS_TERRAFORM == 'true'
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: terraform -chdir=infra/terraform fmt -check -recursive -diff
+      - name: terraform init and validate
+        if: env.HAS_TERRAFORM == 'true'
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          terraform -chdir=infra/terraform init -backend=false -input=false
+          terraform -chdir=infra/terraform validate
+      - name: Checkov (Terraform)
+        if: env.HAS_TERRAFORM == 'true'
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: ${{ env.PROJECT_DIR }}/infra/terraform
+          framework: terraform
+          soft_fail: false
+          quiet: true
+
+      # ---- Everything that does not need a toolchain of its own
+      - name: pre-commit (every hook, whole tree)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          git init --quiet --initial-branch=main
+          git add --all
+          uv run pre-commit run --all-files --show-diff-on-failure
+      - name: actionlint (generated workflows)
+        run: |
+          set -euo pipefail
+          docker run --rm --volume "$PWD":/repo --workdir /repo rhysd/actionlint:latest -color \
+            "$PROJECT_DIR"/.github/workflows/*.yml
+
+  aggregate:
+    name: Templates verified
+    needs: [harness, bake-and-gate]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job must have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -euo pipefail
+          echo "job results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              echo "::error::at least one verification job did not succeed ($result)"
+              exit 1
+            fi
+          done

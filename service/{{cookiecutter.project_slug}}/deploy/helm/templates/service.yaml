@@ -1,0 +1,12 @@
+{% raw %}apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "app.name" . }}
+  labels: {{- include "app.labels" . | nindent 4 }}
+  annotations:
+    checkov.io/skip1: "CKV_K8S_21=The namespace is chosen at deploy time with helm --namespace; the pipeline never deploys to default"
+spec:
+  type: ClusterIP
+  ports:
+    - { name: http, port: 80, targetPort: http }
+  selector: {{- include "app.selectorLabels" . | nindent 4 }}{% endraw %}

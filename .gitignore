@@ -1,0 +1,21 @@
+# Python and tooling caches
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Local bakes of the templates (scripts/bake_all.sh)
+/build/
+
+# Local environment files (the templates ship their own .env.example)
+.env
+.env.local
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
